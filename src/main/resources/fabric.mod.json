@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "observable",
+  "version": "${version}",
+  "name": "Observable Client",
+  "description": "See what's lagging your world.",
+  "authors": [
+    "1VicTim1"
+  ],
+  "contact": {
+    "homepage": "https://github.com/tasgon/observable",
+    "sources": "https://github.com/tasgon/observable"
+  },
+  "license": "MPL-2.0",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "ru.moonlightproject.dev.Observable"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "fabric-api": ">=${fabric_api_version}",
+    "fabric-language-kotlin": ">=1.14.4+kotlin.2.5.0",
+    "minecraft": "${minecraft_version}",
+    "java": ">=25"
+  },
+  "contributors": [
+    "tasgon",
+    "ElytraServers"
+  ]
+}
