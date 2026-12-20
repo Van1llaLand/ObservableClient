@@ -8,6 +8,7 @@ import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.Identifier
 import net.minecraft.client.Minecraft
+import net.minecraft.client.multiplayer.ClientPacketListener
 import org.slf4j.LoggerFactory
 import ru.moonlightproject.dev.client.ReportIndex
 import java.util.concurrent.ArrayBlockingQueue
@@ -20,7 +21,7 @@ object BetterChannel {
     private val logger = LoggerFactory.getLogger("Observable")
     private const val MAX_QUEUED_BYTES = 24 * 1024 * 1024
 
-    private class Session {
+    private class Session(val connection: ClientPacketListener) {
         val wire = Wire()
         val queuedBytes = AtomicInteger()
         @Volatile var failed = false
@@ -52,15 +53,21 @@ object BetterChannel {
     fun register(consumer: (Any, Long) -> Unit) {
         PayloadTypeRegistry.serverboundPlay().register(serverbound, codec(serverbound))
         PayloadTypeRegistry.clientboundPlay().register(clientbound, codec(clientbound))
-        ClientPlayConnectionEvents.INIT.register { _, _ -> session = Session() }
-        ClientPlayConnectionEvents.DISCONNECT.register { _, _ ->
+        ClientPlayConnectionEvents.INIT.register { connection, _ ->
             session?.failed = true
+            decoder.queue.clear()
+            session = Session(connection)
+        }
+        ClientPlayConnectionEvents.DISCONNECT.register { connection, _ ->
+            val owner = session ?: return@register
+            if (owner.connection !== connection) return@register
+            owner.failed = true
             session = null
             decoder.queue.clear()
         }
         ClientPlayNetworking.registerGlobalReceiver(clientbound) { payload, context ->
             val owner = session ?: return@registerGlobalReceiver
-            if (owner.failed) return@registerGlobalReceiver
+            if (owner.connection !== context.player().connection || owner.failed) return@registerGlobalReceiver
             val time = System.nanoTime()
             val client = context.client()
             val size = payload.bytes.size
