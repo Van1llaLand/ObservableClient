@@ -18,12 +18,15 @@ class ClientSettingsScreen(private val parent: Screen) : Screen(Component.transl
         val rowHeight = ((height - 50) / (ClientSettings.numberOptions.size + ClientSettings.toggleOptions.size)).coerceIn(18, 24)
         val top = ((height - rowHeight * (ClientSettings.numberOptions.size + ClientSettings.toggleOptions.size) - 48) / 2)
             .coerceAtLeast(2)
-        addRenderableWidget(StringWidget(left, top, rowWidth, 14, title, font))
+        val titleWidth = font.width(title).coerceAtMost(rowWidth)
+        addRenderableWidget(StringWidget((width - titleWidth) / 2, top, titleWidth, 14, title, font)
+            .setMaxWidth(titleWidth))
         var y = top + 17
 
+        val labelWidth = (fieldX - left - 6).coerceAtLeast(1)
         fun label(key: String) {
-            addRenderableWidget(StringWidget(left, y + 4, Component.translatable("text.observable.$key"), font)
-                .setMaxWidth((fieldX - left - 6).coerceAtLeast(1)))
+            val text = Component.translatable("text.observable.$key")
+            addRenderableWidget(StringWidget(left, y, labelWidth, 18, text, font).setMaxWidth(labelWidth))
         }
         ClientSettings.numberOptions.forEach { (property, maximum) ->
             label(property.name)
