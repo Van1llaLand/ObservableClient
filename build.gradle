@@ -73,6 +73,7 @@ processResources {
 
 tasks.named('test', Test) {
     useJUnitPlatform()
+    workingDir layout.buildDirectory.get().asFile
     if (providers.gradleProperty('observableWireFixture').isPresent()) {
         systemProperty 'observableWireFixture', providers.gradleProperty('observableWireFixture').get()
         outputs.upToDateWhen { false }
