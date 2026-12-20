@@ -70,5 +70,16 @@
   "text.observable.teleport_requested": "Observable: teleport request sent; waiting for server.",
   "text.observable.teleport_not_connected": "Observable: server does not advertise the teleport channel.",
   "text.observable.teleport_unavailable": "Observable: this row has no valid teleport target.",
-  "screen.observable.window_chunk_sum_header": "Chunk rate (sum of entries)"
+  "screen.observable.window_chunk_sum_header": "Chunk rate (sum of entries)",
+  "text.observable.auto_open_results": "Automatically open profiling results",
+  "text.observable.invalid_report": "The server sent an incomplete or invalid profiling report.",
+  "text.observable.save_failed": "Could not save the profiling report.",
+  "text.observable.per_tick": "Time per server tick",
+  "text.observable.per_call": "Mean time per call",
+  "text.observable.jade": "Profiling tooltips in Jade",
+  "text.observable.jade_mean": "Observable · Mean per call: %s",
+  "text.observable.jade_tick": "Time per server tick: %s",
+  "text.observable.jade_calls_age": "Calls: %s · Profile ended %s s ago",
+  "text.observable.teleport_stale": "This entity is no longer available at the profiled location.",
+  "text.observable.teleport_command_sent": "Teleport command sent. The server will report any errors."
 }

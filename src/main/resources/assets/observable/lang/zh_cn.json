@@ -70,5 +70,16 @@
   "text.observable.teleport_requested": "Observable：传送请求已发送，等待服务器响应。",
   "text.observable.teleport_not_connected": "Observable：服务器未声明传送通道。",
   "text.observable.teleport_unavailable": "Observable：此行没有有效的传送目标。",
-  "screen.observable.window_chunk_sum_header": "区块内条目速率合计"
+  "screen.observable.window_chunk_sum_header": "区块内条目速率合计",
+  "text.observable.auto_open_results": "自动打开性能分析结果",
+  "text.observable.invalid_report": "服务器发送的性能报告不完整或无效。",
+  "text.observable.save_failed": "无法保存性能分析报告。",
+  "text.observable.per_tick": "每个服务器刻的耗时",
+  "text.observable.per_call": "平均单次耗时",
+  "text.observable.jade": "在 Jade 显示性能数据",
+  "text.observable.jade_mean": "Observable · 平均单次耗时：%s",
+  "text.observable.jade_tick": "每个服务器刻的耗时：%s",
+  "text.observable.jade_calls_age": "调用次数：%s · 分析完成于 %s 秒前",
+  "text.observable.teleport_stale": "该实体在记录的位置已不可用。",
+  "text.observable.teleport_command_sent": "已发送传送指令。服务器将报告错误。"
 }

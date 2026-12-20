@@ -5,10 +5,10 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.Font
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.client.renderer.SubmitNodeCollector
-import net.minecraft.client.renderer.rendertype.RenderTypes
 import net.minecraft.client.renderer.state.level.CameraRenderState
-import net.minecraft.core.BlockPos
+import net.minecraft.client.renderer.rendertype.RenderTypes
 import net.minecraft.network.chat.Component
+import net.minecraft.util.FormattedCharSequence
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.phys.shapes.Shapes
 import org.joml.Matrix4f
@@ -17,134 +17,133 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object Overlay {
-    private data class EntityEntry(
-        val id: Int,
-        val profilePosition: BlockPos,
-        val rate: Double,
-        val label: Component,
-        val textWidth: Float,
-        val color: Int
-    )
-
-    private data class BlockEntry(
-        val position: BlockPos,
-        val rate: Double,
-        val label: Component,
-        val textWidth: Float,
-        val color: Int
-    )
+    private data class Label(val text: FormattedCharSequence, val halfWidth: Float, val color: Int)
 
     var enabled = true
-    private var entities: List<EntityEntry> = emptyList()
-    private var blocks: Map<ChunkPos, List<BlockEntry>> = emptyMap()
-
-    fun load(level: ClientLevel? = Minecraft.getInstance().level) {
-        entities = emptyList()
-        blocks = emptyMap()
-        val data = Observable.RESULTS ?: return
-        val dimension = level?.dimension()?.identifier() ?: return
-        if (data.ticks <= 0) return
-        val font = Minecraft.getInstance().font
-
-        fun rate(nanos: Double, ticks: Int): Double =
-            if (ClientSettings.normalized) nanos * ticks / data.ticks else nanos
-
-        entities = data.entities[dimension].orEmpty()
-            .mapNotNull { row ->
-                val id = row.entityId ?: return@mapNotNull null
-                val value = rate(row.rate, row.ticks)
-                if (value < ClientSettings.minRate) return@mapNotNull null
-                val label = Component.literal(RateFormatting.format(value))
-                EntityEntry(id, row.position, value, label, font.width(label).toFloat(), color(value))
-            }
-            .sortedByDescending { it.rate }
-
-        blocks = data.blocks[dimension].orEmpty()
-            .mapNotNull { row ->
-                val value = rate(row.rate, row.ticks)
-                if (value < ClientSettings.minRate) return@mapNotNull null
-                val label = Component.literal(RateFormatting.format(value))
-                BlockEntry(row.position, value, label, font.width(label).toFloat(), color(value))
-            }
-            .groupBy { ChunkPos.containing(it.position) }
+    private var world: ClientLevel? = null
+    private var report: ReportIndex? = null
+    private var normalized = true
+    private val rotation = Matrix4f()
+    // Bounded cache, populated only for rows actually drawn.
+    private val labels = object : LinkedHashMap<ReportIndex.Row, Label>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ReportIndex.Row, Label>?): Boolean = size > 4096
     }
 
-    private fun color(rate: Double): Int {
-        val red = (rate / 100_000 * 255).roundToInt().coerceIn(0, 255)
-        return (0xff shl 24) or (red shl 16) or ((255 - red) shl 8)
+    fun load(level: ClientLevel? = Minecraft.getInstance().level) {
+        world = level
+        report = if (level != null) Observable.report else null
+        labels.clear()
     }
 
     fun render(stack: PoseStack, collector: SubmitNodeCollector, camera: CameraRenderState) {
-        if (!enabled || Observable.RESULTS == null) return
+        if (!enabled || !camera.initialized) return
+        val current = report ?: return
         val client = Minecraft.getInstance()
-        val level = client.level ?: return
-        val rotation = Matrix4f().rotation(camera.orientation)
-        val delta = client.deltaTracker.getGameTimeDeltaPartialTick(true)
+        val level = world ?: return
+        if (client.level !== level) return
+        val dimension = current.dimensions[level.dimension().identifier()] ?: return
+        if (normalized != ClientSettings.normalized) {
+            normalized = ClientSettings.normalized
+            labels.clear()
+        }
+        val minimum = ClientSettings.minRate
+        val cameraX = camera.pos.x
+        val cameraY = camera.pos.y
+        val cameraZ = camera.pos.z
         val frustum = camera.cullFrustum.takeIf { camera.isFrustumCaptured }
+        rotation.rotation(camera.orientation)
 
-        fun label(x: Double, y: Double, z: Double, text: Component, textWidth: Float, tint: Int) {
+        fun visible(x: Double, y: Double, z: Double, distanceSquared: Double): Boolean {
+            val dx = x - cameraX
+            val dy = y - cameraY
+            val dz = z - cameraZ
+            return dx * dx + dy * dy + dz * dz <= distanceSquared &&
+                (frustum == null || frustum.pointInFrustum(x, y, z))
+        }
+
+        fun label(row: ReportIndex.Row, rate: Double, x: Double, y: Double, z: Double): Int {
+            val info = labels.getOrPut(row) {
+                val text = Component.literal(RateFormatting.format(rate))
+                val red = (rate / 100_000 * 255).coerceIn(0.0, 255.0).roundToInt()
+                Label(text.visualOrderText, client.font.width(text) / 2f, (0xff shl 24) or (red shl 16) or ((255 - red) shl 8))
+            }
             stack.pushPose()
-            stack.translate(x - camera.pos.x, y - camera.pos.y, z - camera.pos.z)
+            stack.translate(x - cameraX, y - cameraY, z - cameraZ)
             stack.mulPose(rotation)
             stack.scale(0.025f, -0.025f, 0.025f)
-            collector.submitText(
-                stack, -textWidth / 2f, 0f, text.visualOrderText,
-                false, Font.DisplayMode.SEE_THROUGH, 0xf000f0, tint, 0, 0
-            )
+            collector.submitText(stack, -info.halfWidth, 0f, info.text, false, Font.DisplayMode.SEE_THROUGH,
+                0xf000f0, info.color, 0, 0)
             stack.popPose()
+            return info.color
         }
 
         val center = ChunkPos.containing(camera.blockPos)
-        val distance = ClientSettings.maxBlockDist.toDouble().coerceAtLeast(0.0)
-        val distanceSquared = distance * distance
-        val chunkRadius = ((distance.toInt().coerceAtLeast(0) + 15) / 16)
-        // Traverse only buckets that contain profiled blocks. Chunk bounds reject distant buckets
-        // before allocating positions or submitting text/outline render nodes.
-        for ((chunk, entries) in blocks) {
-            if (abs(chunk.x - center.x) > chunkRadius || abs(chunk.z - center.z) > chunkRadius) continue
-            for (entry in entries) {
-                val block = entry.position
-                val dx = block.x + 0.5 - camera.pos.x
-                val dy = block.y + 0.5 - camera.pos.y
-                val dz = block.z + 0.5 - camera.pos.z
-                val labelX = block.x + 0.5
-                val labelY = block.y + 0.5
-                val labelZ = block.z + 0.5
-                if (dx * dx + dy * dy + dz * dz > distanceSquared) continue
-                if (frustum != null && !frustum.pointInFrustum(labelX, labelY, labelZ)) continue
-                label(labelX, labelY, labelZ, entry.label, entry.textWidth, -1)
-
+        val blockDistance = minOf(ClientSettings.maxBlockDist, (client.options.effectiveRenderDistance + 2) * 16)
+        val blockDistanceSquared = blockDistance.toDouble() * blockDistance
+        val chunks = (blockDistance + 15) / 16
+        val buckets = dimension.blocksByChunk
+        var blocksDrawn = 0
+        fun drawBlocks(entries: List<ReportIndex.Row>?) {
+            if (entries == null) return
+            for (row in entries) {
+                // A fixed rendering budget bounds submission cost. It does not truncate the report or Jade.
+                if (blocksDrawn >= 256) return
+                val rate = row.rate(current.data.ticks, normalized)
+                if (rate < minimum) continue
+                val pos = row.entry.position
+                val x = pos.x + 0.5
+                val y = pos.y + 0.5
+                val z = pos.z + 0.5
+                if (!visible(x, y, z, blockDistanceSquared) || !level.chunkSource.hasChunk(pos.x shr 4, pos.z shr 4)) continue
+                if (ReportObjects.block(level, pos, level.getBlockState(pos), level.getBlockEntity(pos)) !== row) continue
+                val color = label(row, rate, x, y, z)
                 stack.pushPose()
-                stack.translate(block.x - camera.pos.x, block.y - camera.pos.y, block.z - camera.pos.z)
-                collector.submitShapeOutline(stack, Shapes.block(), RenderTypes.linesTranslucent(), entry.color, 1f, true)
+                stack.translate(pos.x - cameraX, pos.y - cameraY, pos.z - cameraZ)
+                collector.submitShapeOutline(stack, Shapes.block(), RenderTypes.linesTranslucent(), color, 1f, true)
                 stack.popPose()
+                blocksDrawn++
             }
         }
 
-        val maxDistance = ClientSettings.maxEntityDist.toDouble().coerceAtLeast(0.0)
-        val maxDistanceSquared = maxDistance * maxDistance
-        val broadphaseDistance = maxDistance + 64.0
-        val broadphaseSquared = broadphaseDistance * broadphaseDistance
-        var drawn = 0
-        for (entry in entities) {
-            if (drawn >= ClientSettings.maxEntityCount) break
-            val sample = entry.profilePosition
-            val sampleX = sample.x + 0.5 - camera.pos.x
-            val sampleY = sample.y + 0.5 - camera.pos.y
-            val sampleZ = sample.z + 0.5 - camera.pos.z
-            if (sampleX * sampleX + sampleY * sampleY + sampleZ * sampleZ > broadphaseSquared) continue
+        val side = 2L * chunks + 1
+        if (buckets.size <= side * side) {
+            val entries = buckets.long2ObjectEntrySet().fastIterator()
+            while (entries.hasNext() && blocksDrawn < 256) {
+                val bucket = entries.next()
+                val chunk = bucket.longKey
+                if (abs(ChunkPos.getX(chunk) - center.x) <= chunks && abs(ChunkPos.getZ(chunk) - center.z) <= chunks) {
+                    drawBlocks(bucket.value)
+                }
+            }
+        } else {
+            // Search nearby buckets first, without walking every profiled chunk.
+            for (radius in 0..chunks) {
+                if (blocksDrawn >= 256) break
+                for (offset in -radius..radius) {
+                    drawBlocks(buckets[ChunkPos.pack(center.x + offset, center.z - radius)])
+                    if (radius > 0) drawBlocks(buckets[ChunkPos.pack(center.x + offset, center.z + radius)])
+                }
+                for (offset in 1 - radius until radius) {
+                    drawBlocks(buckets[ChunkPos.pack(center.x - radius, center.z + offset)])
+                    drawBlocks(buckets[ChunkPos.pack(center.x + radius, center.z + offset)])
+                }
+            }
+        }
 
-            val entity = level.getEntity(entry.id) ?: continue
-            if (entity.isRemoved) continue
+        if (!dimension.hasEntities || ClientSettings.maxEntityCount == 0) return
+        val entityDistance = ClientSettings.maxEntityDist.toDouble()
+        val entityDistanceSquared = entityDistance * entityDistance
+        val delta = client.deltaTracker.getGameTimeDeltaPartialTick(true)
+        var entitiesDrawn = 0
+        for (entity in level.entitiesForRendering()) {
+            if (entitiesDrawn >= ClientSettings.maxEntityCount) break
+            if (!visible(entity.x, entity.y + entity.bbHeight + 0.33, entity.z, entityDistanceSquared)) continue
+            val row = ReportObjects.entity(level, entity) ?: continue
+            val rate = row.rate(current.data.ticks, normalized)
+            if (rate < minimum) continue
             val pos = entity.getPosition(delta)
-            val dx = pos.x - camera.pos.x
-            val dy = pos.y - camera.pos.y
-            val dz = pos.z - camera.pos.z
-            if (dx * dx + dy * dy + dz * dz > maxDistanceSquared) continue
-            val labelY = pos.y + entity.bbHeight + 0.33
-            if (frustum != null && !frustum.pointInFrustum(pos.x, labelY, pos.z)) continue
-            label(pos.x, labelY, pos.z, entry.label, entry.textWidth, entry.color)
-            drawn++
+            label(row, rate, pos.x, pos.y + entity.bbHeight + 0.33, pos.z)
+            entitiesDrawn++
         }
     }
 }

@@ -1,22 +1,30 @@
 package ru.moonlightproject.dev.client
 
+import java.text.NumberFormat
 import java.util.Locale
-import kotlin.math.abs
 
-/** Formats raw profiler nanoseconds per tick without erasing small non-zero timings. */
 object RateFormatting {
-    fun format(nanosPerTick: Double): String {
-        if (!nanosPerTick.isFinite()) return "—"
-        if (nanosPerTick == 0.0) return "0 ns/t"
+    private var locale: Locale? = null
+    private var formatter: NumberFormat? = null
 
-        val absolute = abs(nanosPerTick)
-        val (value, unit) = when {
-            absolute < 1_000.0 -> nanosPerTick to "ns/t"
-            absolute < 1_000_000.0 -> nanosPerTick / 1_000.0 to "µs/t"
-            else -> nanosPerTick / 1_000_000.0 to "ms/t"
+    fun format(nanos: Double): String {
+        if (!nanos.isFinite() || nanos < 0) return "—"
+        val current = Locale.getDefault(Locale.Category.FORMAT)
+        if (locale != current) {
+            locale = current
+            formatter = NumberFormat.getNumberInstance(current).apply {
+                maximumFractionDigits = 2
+                isGroupingUsed = false
+            }
         }
-        val rounded = "%.2f".format(Locale.ROOT, value)
-        if (rounded.toDoubleOrNull() == 0.0) return "<0.01 $unit"
-        return "$rounded $unit"
+        val value: Double
+        val unit: String
+        when {
+            nanos >= 1_000_000 -> { value = nanos / 1_000_000; unit = "ms" }
+            nanos >= 1_000 -> { value = nanos / 1_000; unit = "µs" }
+            else -> { value = nanos; unit = "ns" }
+        }
+        return if (value > 0 && value < 0.01) "<${formatter!!.format(0.01)} $unit"
+        else "${formatter!!.format(value)} $unit"
     }
 }

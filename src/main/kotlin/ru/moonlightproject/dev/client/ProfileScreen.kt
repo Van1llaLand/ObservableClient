@@ -73,13 +73,16 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
         val startBtn =
             button(
                 0,
-                height / 2 - 48,
+                (height - 152) / 2,
                 100,
                 20,
                 Component.translatable("text.observable.profile_tps")
             ) {
-                val duration = (action as Action.NewProfile).duration
-                Observable.CHANNEL.sendToServer(C2SPacket.InitTPSProfile(duration, sample))
+                val request = action as? Action.NewProfile
+                if (request != null && !Observable.CHANNEL.sendToServer(C2SPacket.InitTPSProfile(request.duration, sample))) {
+                    action = Action.UNAVAILABLE
+                    this.startBtn?.active = false
+                }
             }
         startBtn.active = action is Action.NewProfile
         startBtn.x = width / 2 - startBtn.width - 4
@@ -92,7 +95,7 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
                 startBtn.height,
                 Component.translatable("screen.observable.client_settings")
             ) {
-                Minecraft.getInstance().gui.setScreen(ClientSettingsGui(this))
+                Minecraft.getInstance().gui.setScreen(ResultsWindowsScreen(this, settingsFirst = true))
             }
 
         val samplerBtn =
@@ -126,6 +129,7 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
                         Overlay.load()
                     }
                     Overlay.enabled = it
+                    ClientSettings.save()
                 }
             )
 
@@ -138,13 +142,22 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
         ) {
             Minecraft.getInstance().gui.setScreen(ResultsWindowsScreen(this))
         }
-        resultsBtn.active = Observable.RESULTS != null
+        resultsBtn.active = Observable.report != null
         this.resultsBtn = resultsBtn
 
+        val auto = addRenderableWidget(
+            BetterCheckbox(
+                startBtn.x, resultsBtn.y + resultsBtn.height + 4, samplerBtn.width, 20,
+                Component.translatable("text.observable.auto_open_results"), ClientSettings.autoOpen
+            ) {
+                ClientSettings.autoOpen = it
+                ClientSettings.save()
+            }
+        )
         val learnBtn =
             button(
                 startBtn.x,
-                resultsBtn.y + resultsBtn.height + 4,
+                auto.y + auto.height + 4,
                 smallWidth,
                 20,
                 Component.translatable("text.observable.docs")
@@ -195,7 +208,7 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
 
     private fun updateStatusText() {
         statusText?.message = Component.literal(action.statusMsg)
-        resultsBtn?.active = Observable.RESULTS != null
+        resultsBtn?.active = Observable.report != null
     }
 
     override fun mouseScrolled(d: Double, e: Double, f: Double, g: Double): Boolean {

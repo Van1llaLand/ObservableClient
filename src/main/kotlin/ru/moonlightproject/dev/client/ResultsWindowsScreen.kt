@@ -3,36 +3,28 @@ package ru.moonlightproject.dev.client
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.components.Checkbox
+import net.minecraft.client.gui.components.AbstractWidget
 import net.minecraft.client.gui.components.EditBox
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.Identifier
 import net.minecraft.world.level.ChunkPos
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
 import ru.moonlightproject.dev.Observable
-import ru.moonlightproject.dev.net.C2SPacket
 import ru.moonlightproject.dev.server.ProfilingData
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /** A transparent, draggable four-window results dashboard modeled on stock Observable. */
-class ResultsWindowsScreen(private val parent: Screen? = null) :
-    Screen(Component.translatable("screen.observable.results")) {
+class ResultsWindowsScreen(private val parent: Screen? = null, private var settingsFirst: Boolean = false) :
+    ResultsScreenBase(Component.translatable("screen.observable.results")) {
 
     private enum class PaneKind { INDIVIDUAL, CHUNKS, AGGREGATED, SETTINGS }
     private enum class RowKind { DIMENSION, CHUNK_DIMENSION, ENTRY, TRACE, CHUNK, AGGREGATE, SETTING, EMPTY }
-
-    private data class ResultRef(
-        val dimension: String,
-        val entry: ProfilingData.Entry,
-        val rate: Double,
-        val ticks: Int
-    ) {
-        val key: String get() = "$dimension:${entry.type}:${entry.entityId ?: "${entry.position.x},${entry.position.y},${entry.position.z}"}"
-    }
 
     private data class Row(
         val label: String,
@@ -40,16 +32,26 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
         val kind: RowKind,
         val rateNanos: Double? = null,
         val key: String = "",
-        val dimension: String? = null,
-        val result: ResultRef? = null,
+        val dimension: Identifier? = null,
+        val result: ReportIndex.Row? = null,
         val trace: ProfilingData.SerializedTraceMap? = null,
         val traceDepth: Int = 0,
         val visitEntityId: Int? = null,
-        val visitPosition: BlockPos? = null
-    )
+        val visitPosition: BlockPos? = null,
+        val count: Long? = null
+    ) {
+        private var formatted: String? = null
+        fun displayValue(): String {
+            if (rateNanos == null) return value
+            formatted?.let { return it }
+            val prefix = if (kind == RowKind.CHUNK) "Σ " else ""
+            val timing = prefix + RateFormatting.format(rateNanos)
+            return (if (count == null) timing else "$timing · $count").also { formatted = it }
+        }
+    }
 
     private data class Pane(
-        val title: String,
+        var title: String,
         val kind: PaneKind,
         var rows: List<Row> = emptyList(),
         var x: Int = 0,
@@ -63,70 +65,44 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
     private val panes = mutableListOf<Pane>()
     private val expandedDimensions = mutableSetOf<String>()
     private val expandedChunkDimensions = mutableSetOf<String>()
-    private val expandedEntries = ResultWindowReportState.expandedEntries
-    private val expandedTraces = ResultWindowReportState.expandedTraces
+    private val expandedEntries = linkedSetOf<String>()
+    private val expandedTraces = linkedSetOf<String>()
     private var dragging: Pane? = null
     private var resizing: Pane? = null
     private var dragOffsetX = 0
     private var dragOffsetY = 0
     private var filterBox: EditBox? = null
     private val settingsBoxes = mutableListOf<EditBox>()
-    private var normalizeBox: Checkbox? = null
+    private val settingsToggles = mutableListOf<Checkbox>()
     private var filterText = ""
-    private val primaryMouseButton = 1 // Minecraft 26.3 MouseButtonEvent.button() is 1-based.
-    private var allResults: List<ResultRef> = emptyList()
-    private var previousFilter = ""
-    private var preparedReport: ProfilingData? = null
-    private var preparedNormalized: Boolean? = null
-    private var preparedMinRate = Int.MIN_VALUE
-    private var chunkRowsByDimension: Map<String, List<Row>> = emptyMap()
-    private var filteredByDimension: Map<String, List<ResultRef>> = emptyMap()
+    private var preparedReport: ReportIndex? = null
+    private var preparedNormalized = true
+    private var preparedMinRate = -1
     private var preparedFilterText: String? = null
-    private var chunkCacheFilter: String? = null
-    private var aggregateCacheFilter: String? = null
-    private var preparedChunkRows: List<Row> = emptyList()
-    private var preparedAggregateRows: List<Row> = emptyList()
-    private val defaultPaneOrder = listOf(PaneKind.INDIVIDUAL, PaneKind.CHUNKS, PaneKind.AGGREGATED, PaneKind.SETTINGS)
+    private var filteredByDimension = emptyMap<Identifier, List<ReportIndex.Row>>()
+    private var chunkRowsByDimension = emptyMap<Identifier, List<Row>>()
+    private var aggregateRows: List<Row>? = null
+    private var dimensionRowsReady = false
+    private val defaultPaneOrder = PaneKind.entries
     private val toolbarButtons = mutableListOf<net.minecraft.client.gui.components.Button>()
-
-    private fun loadResults(): List<ResultRef> {
-        val data = Observable.RESULTS ?: return emptyList()
-        return buildList {
-            data.entities.forEach { (dimension, records) ->
-                records.forEach { add(ResultRef(dimension.toString(), it, normalizedRate(it, data), it.ticks)) }
-            }
-            data.blocks.forEach { (dimension, records) ->
-                records.forEach { add(ResultRef(dimension.toString(), it, normalizedRate(it, data), it.ticks)) }
-            }
-        }.sortedByDescending { it.rate }
-    }
+    private var toolbarBottom = 28
+    private var scrollRemainder = 0.0
+    private var scrollPane: Pane? = null
 
     override fun init() {
         super.init()
         panes.clear()
-        val data = Observable.RESULTS
-        allResults = loadResults()
-        preparedReport = data
-        preparedNormalized = ClientSettings.normalized
-        preparedMinRate = ClientSettings.minRate
-        val ticks = data?.ticks ?: 0
-        ResultWindowReportState.bind(data)
-        panes += Pane(
-            "${Component.translatable("screen.observable.window_individual").string} ($ticks ${Component.translatable("screen.observable.window_ticks").string})",
-            PaneKind.INDIVIDUAL
-        )
+        preparedFilterText = null
+        panes += Pane(individualTitle(Observable.report), PaneKind.INDIVIDUAL)
         panes += Pane(Component.translatable("screen.observable.window_chunks").string, PaneKind.CHUNKS)
         panes += Pane(Component.translatable("screen.observable.window_aggregated").string, PaneKind.AGGREGATED)
         panes += Pane(Component.translatable("screen.observable.window_settings").string, PaneKind.SETTINGS)
 
-        allResults.map { it.dimension }.distinct().forEach {
-            expandedDimensions += it
-            expandedChunkDimensions += it
-        }
         filterBox = EditBox(font, 0, 0, 120, 18, Component.translatable("text.observable.results_filter")).also { box ->
             box.setHint(Component.translatable("text.observable.results_filter"))
             box.setResponder { filterText = it; pane(PaneKind.INDIVIDUAL).scroll = 0 }
-            addRenderableWidget(box)
+            box.value = filterText
+            addWidget(box)
         }
         settingsBoxes.clear()
         listOf(
@@ -137,179 +113,152 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
         ).forEach { property ->
             val field = EditBox(font, 0, 0, 80, 18, Component.empty())
             field.value = property.get().toString()
-            field.setResponder { value -> value.toIntOrNull()?.takeIf { it >= 0 }?.let(property::set) }
-            settingsBoxes += addRenderableWidget(field)
+            val maximum = if (property.name == "minRate") 1_000_000 else 4096
+            field.setResponder { value -> value.toIntOrNull()?.takeIf { it in 0..maximum }?.let(property::set) }
+            settingsBoxes += addWidget(field)
         }
-        normalizeBox = addRenderableWidget(
-            BetterCheckbox(0, 0, 20, 18, Component.empty(), ClientSettings.normalized) {
-                ClientSettings.normalized = it
-                refreshPreparedRows()
-            }
-        )
+        settingsToggles.clear()
+        settingsToggles += addWidget(BetterCheckbox(0, 0, 20, 18, Component.empty(), ClientSettings.normalized) {
+            ClientSettings.normalized = it
+        })
+        settingsToggles += addWidget(BetterCheckbox(0, 0, 20, 18, Component.empty(), ClientSettings.jade) {
+            ClientSettings.jade = it
+        })
         layoutPanes()
         loadWindowLayout()
         createToolbar()
-        refreshPreparedRows()
-        syncWindowWidgets()
+        if (settingsFirst) {
+            val settings = pane(PaneKind.SETTINGS)
+            settings.visible = true
+            panes.remove(settings)
+            panes.add(settings)
+            settingsFirst = false
+            syncToolbarLabels()
+        }
+        rebuildRows()
+    }
+
+    private fun individualTitle(report: ReportIndex?): String {
+        val title = Component.translatable("screen.observable.window_individual").string
+        if (report == null) return title
+        val ticks = Component.translatable("screen.observable.window_ticks").string
+        return "$title (${report.data.ticks} $ticks)"
     }
 
     private fun pane(kind: PaneKind) = panes.first { it.kind == kind }
 
-    private fun normalizedRate(entry: ProfilingData.Entry, data: ProfilingData): Double =
-        if (ClientSettings.normalized && data.ticks > 0) entry.rate * entry.ticks / data.ticks else entry.rate
-
-    private fun refreshPreparedRows() {
-        val data = Observable.RESULTS
-        if (preparedReport !== data || preparedNormalized != ClientSettings.normalized || preparedMinRate != ClientSettings.minRate) {
-            preparedReport = data
-            preparedNormalized = ClientSettings.normalized
-            preparedMinRate = ClientSettings.minRate
-            allResults = loadResults()
-            preparedFilterText = null
-        }
-        rebuildRows()
-        syncWindowWidgets()
-        previousFilter = filterText
-    }
+    private fun emptyRow(): Row = Row(Component.translatable(
+        if (preparedReport == null) "text.observable.results_empty" else "text.observable.results_no_matches"
+    ).string, kind = RowKind.EMPTY)
 
     private fun ensureFilteredRows() {
-        if (preparedFilterText != filterText) {
-            val needle = filterText.trim().lowercase(Locale.ROOT)
-            val filtered = if (needle.isEmpty()) allResults.filter { it.rate >= ClientSettings.minRate }
-                else allResults.filter { it.rate >= ClientSettings.minRate && it.entry.type.lowercase(Locale.ROOT).contains(needle) }
-            filteredByDimension = filtered.groupBy { it.dimension }.toSortedMap()
-            preparedFilterText = filterText
-            chunkCacheFilter = null
-            aggregateCacheFilter = null
-        }
-
-        if (pane(PaneKind.CHUNKS).visible && chunkCacheFilter != filterText) {
-            val chunksByDimension = LinkedHashMap<String, List<Row>>()
-            filteredByDimension.forEach { (dimension, refs) ->
-                val chunks = refs.groupBy { ChunkPos.containing(it.entry.position) }
-                val dimensionRows = chunks.map { (chunk, members) ->
-                    val totalRate = members.sumOf { it.rate }
-                    val blockTarget = members.firstOrNull { it.entry.entityId == null }
-                    val target = blockTarget ?: members.maxByOrNull { it.rate }!!
-                    Row(
-                        "${chunk.x}, ${chunk.z}",
-                        "Σ ${RateFormatting.format(totalRate)} (${members.size})",
-                        RowKind.CHUNK,
-                        rateNanos = totalRate,
-                        key = "$dimension:${chunk.x},${chunk.z}",
-                        dimension = dimension,
-                        visitEntityId = target.entry.entityId,
-                        visitPosition = target.entry.position
-                    )
-                }.sortedByDescending { it.rateNanos ?: Double.NEGATIVE_INFINITY }
-                val totalRate = dimensionRows.sumOf { it.rateNanos ?: 0.0 }
-                val header = Row(
-                    dimension,
-                    "${RateFormatting.format(totalRate)} · ${dimensionRows.size}",
-                    RowKind.CHUNK_DIMENSION,
-                    rateNanos = totalRate,
-                    key = dimension,
-                    dimension = dimension
-                )
-                chunksByDimension[dimension] = listOf(header) + dimensionRows
+        val report = Observable.report
+        if (preparedReport !== report) {
+            preparedReport = report
+            pane(PaneKind.INDIVIDUAL).title = individualTitle(report)
+            expandedEntries.clear()
+            expandedTraces.clear()
+            expandedDimensions.clear()
+            expandedChunkDimensions.clear()
+            report?.dimensions?.keys?.forEach {
+                expandedDimensions.add(it.toString())
+                expandedChunkDimensions.add(it.toString())
             }
-            chunkRowsByDimension = chunksByDimension
-            chunkCacheFilter = filterText
-            rebuildChunkRows()
+            preparedFilterText = null
+            panes.forEach { it.scroll = 0 }
         }
+        if (preparedFilterText == filterText && preparedNormalized == ClientSettings.normalized &&
+            preparedMinRate == ClientSettings.minRate
+        ) return
 
-        if (pane(PaneKind.AGGREGATED).visible && aggregateCacheFilter != filterText) {
-            preparedAggregateRows = filteredByDimension.values.asSequence().flatten()
-                .groupBy { it.entry.type }
-                .map { (type, refs) ->
-                    val total = refs.sumOf { it.rate }
-                    Row(
-                        type,
-                        "${RateFormatting.format(total)} (${refs.sumOf { it.ticks }} ${Component.translatable("screen.observable.window_calls").string})",
-                        RowKind.AGGREGATE,
-                        rateNanos = total
-                    )
-                }
-                .sortedByDescending { it.rateNanos ?: Double.NEGATIVE_INFINITY }
-                .ifEmpty { listOf(Row(Component.translatable("text.observable.results_empty").string, kind = RowKind.EMPTY)) }
-            aggregateCacheFilter = filterText
-        }
+        preparedFilterText = filterText
+        preparedNormalized = ClientSettings.normalized
+        preparedMinRate = ClientSettings.minRate
+        filteredByDimension = report?.filtered(filterText, preparedMinRate, preparedNormalized).orEmpty()
+        chunkRowsByDimension = emptyMap()
+        dimensionRowsReady = false
+        aggregateRows = null
+    }
+
+    private fun chunks(report: ReportIndex): Map<Identifier, List<Row>> = filteredByDimension.mapValues { (id, refs) ->
+        val chunks = refs.groupBy { ChunkPos.containing(it.entry.position) }.map { (chunk, members) ->
+            val total = ReportIndex.totals(members)
+            val rate = total.perTick(report.data.ticks)
+            val position = members.firstOrNull { it.entry.entityId == null }?.entry?.position
+                ?: members.first().entry.position
+            Row("${chunk.x}, ${chunk.z}", kind = RowKind.CHUNK, rateNanos = rate, dimension = id,
+                visitPosition = position, count = total.objects.toLong())
+        }.sortedByDescending { it.rateNanos }
+        listOf(Row(id.toString(), chunks.size.toString(), RowKind.CHUNK_DIMENSION, key = id.toString())) + chunks
+    }
+
+    private fun aggregates(report: ReportIndex): List<Row> = filteredByDimension.flatMap { (dimension, rows) ->
+        val groups = rows.groupBy { (it.entry.entityId != null) to it.entry.type }
+        listOf(Row(dimension.toString(), groups.size.toString(), RowKind.AGGREGATE)) + groups.map { (_, entries) ->
+            val total = ReportIndex.totals(entries)
+            val rate = if (preparedNormalized) total.perTick(report.data.ticks) else total.mean()
+            Row(entries.first().entry.type, kind = RowKind.AGGREGATE, rateNanos = rate, count = total.calls)
+        }.sortedByDescending { it.rateNanos }
     }
 
     private fun rebuildRows() {
         ensureFilteredRows()
-        val data = Observable.RESULTS
-        if (data == null) {
-            panes.forEach { it.rows = listOf(Row(Component.translatable("text.observable.results_empty").string, kind = RowKind.EMPTY)) }
-            return
-        }
-        val individualPane = pane(PaneKind.INDIVIDUAL)
-        if (individualPane.visible) {
-            val individual = mutableListOf<Row>()
-            filteredByDimension.forEach { (dimension, filtered) ->
-            if (filtered.isEmpty()) return@forEach
-            val sum = filtered.sumOf { it.rate }
-            individual += Row(
-                dimension,
-                "${RateFormatting.format(sum)} · ${filtered.size}",
-                RowKind.DIMENSION,
-                rateNanos = sum,
-                key = dimension,
-                dimension = dimension
-            )
-            if (dimension !in expandedDimensions) return@forEach
-            filtered.forEach { ref ->
-                val traceRoot = ref.entry.traces
-                val hasTrace = traceRoot.count > 0 && traceRoot.children.isNotEmpty()
-                individual += Row(
-                    ref.entry.type,
-                    "${RateFormatting.format(ref.rate)} (${ref.ticks} ${Component.translatable("screen.observable.window_calls").string})",
-                    RowKind.ENTRY,
-                    rateNanos = ref.rate,
-                    key = ref.key,
-                    dimension = dimension,
-                    result = ref,
-                    visitEntityId = ref.entry.entityId,
-                    visitPosition = ref.entry.position
-                )
-                if (hasTrace && ref.key in expandedEntries) {
-                    traceRoot.children.forEachIndexed { index, child ->
-                        appendTraceRows(individual, ref, child, "${ref.key}/$index", 1, traceRoot.count)
+        val report = preparedReport
+        val individual = pane(PaneKind.INDIVIDUAL)
+        if (individual.visible) {
+            individual.rows = if (report == null) listOf(emptyRow()) else buildList {
+                filteredByDimension.forEach { (dimension, refs) ->
+                    val id = dimension.toString()
+                    add(Row(id, refs.size.toString(), RowKind.DIMENSION, key = id))
+                    if (id !in expandedDimensions) return@forEach
+                    refs.forEach { ref ->
+                        val entry = ref.entry
+                        val rate = ref.rate(report.data.ticks, preparedNormalized)
+                        val key = ref.ordinal.toString()
+                        add(Row(entry.type, kind = RowKind.ENTRY, rateNanos = rate, key = key, dimension = dimension,
+                            result = ref, visitEntityId = entry.entityId, visitPosition = entry.position, count = entry.ticks.toLong()))
+                        if (entry.traces.count > 0 && key in expandedEntries) {
+                            entry.traces.children.forEachIndexed { child, trace ->
+                                appendTraceRows(this, ref, trace, "$key/$child", 1, entry.traces.count)
+                            }
+                        }
                     }
                 }
-            }
+            }.ifEmpty { listOf(emptyRow()) }
         }
-            individualPane.rows = individual.ifEmpty {
-                listOf(Row(Component.translatable(if (allResults.isEmpty()) "text.observable.results_empty" else "text.observable.results_no_matches").string, kind = RowKind.EMPTY))
+        val chunks = pane(PaneKind.CHUNKS)
+        if (chunks.visible) {
+            if (!dimensionRowsReady && report != null) {
+                chunkRowsByDimension = chunks(report)
+                dimensionRowsReady = true
             }
+            chunks.rows = buildList {
+                chunkRowsByDimension.forEach { (id, entries) ->
+                    add(entries.first())
+                    if (id.toString() in expandedChunkDimensions) addAll(entries.subList(1, entries.size))
+                }
+            }.ifEmpty { listOf(emptyRow()) }
         }
-        if (pane(PaneKind.CHUNKS).visible && chunkCacheFilter == filterText) rebuildChunkRows()
-        if (pane(PaneKind.AGGREGATED).visible && aggregateCacheFilter == filterText) pane(PaneKind.AGGREGATED).rows = preparedAggregateRows
-        pane(PaneKind.SETTINGS).rows = listOf(
-            Row(Component.translatable("text.observable.minRate").string, kind = RowKind.SETTING),
-            Row(Component.translatable("text.observable.maxBlockDist").string, kind = RowKind.SETTING),
-            Row(Component.translatable("text.observable.maxEntityDist").string, kind = RowKind.SETTING),
-            Row(Component.translatable("text.observable.maxEntityCount").string, kind = RowKind.SETTING),
-            Row(Component.translatable("text.observable.normalize").string, kind = RowKind.SETTING)
-        )
+        val aggregated = pane(PaneKind.AGGREGATED)
+        if (aggregated.visible) {
+            if (aggregateRows == null && report != null) aggregateRows = aggregates(report)
+            aggregated.rows = aggregateRows.orEmpty().ifEmpty { listOf(emptyRow()) }
+        }
+        pane(PaneKind.SETTINGS).rows = listOf("minRate", "maxBlockDist", "maxEntityDist", "maxEntityCount",
+            "normalize", "jade").map { Row(Component.translatable("text.observable.$it").string, kind = RowKind.SETTING) }
+        panes.forEach { it.scroll = it.scroll.coerceIn(0, maxScroll(it)) }
+        syncWindowWidgets()
     }
 
-    private fun rebuildChunkRows() {
-        val rows = ArrayList<Row>()
-        chunkRowsByDimension.forEach { (dimension, dimensionRows) ->
-            val header = dimensionRows.firstOrNull() ?: return@forEach
-            rows += header
-            if (dimension in expandedChunkDimensions) rows.addAll(dimensionRows.drop(1))
-        }
-        preparedChunkRows = rows.ifEmpty {
-            listOf(Row(Component.translatable("text.observable.results_empty").string, kind = RowKind.EMPTY))
-        }
-        panes.firstOrNull { it.kind == PaneKind.CHUNKS }?.rows = preparedChunkRows
+    override fun tick() {
+        if (Observable.report !== preparedReport || ClientSettings.minRate != preparedMinRate ||
+            ClientSettings.normalized != preparedNormalized || filterText != preparedFilterText
+        ) rebuildRows()
     }
 
     private fun appendTraceRows(
         target: MutableList<Row>,
-        result: ResultRef,
+        result: ReportIndex.Row,
         trace: ProfilingData.SerializedTraceMap,
         key: String,
         depth: Int,
@@ -369,11 +318,13 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
     private fun clampAllPanes() {
         panes.forEach { p ->
             val minW = minOf(150, width.coerceAtLeast(1))
-            val minH = minOf(96, height.coerceAtLeast(1))
+            val availableHeight = (height - toolbarBottom).coerceAtLeast(1)
+            val minH = minOf(72, availableHeight)
             p.width = p.width.coerceIn(minW, width.coerceAtLeast(minW))
-            p.height = p.height.coerceIn(minH, height.coerceAtLeast(minH))
+            p.height = p.height.coerceIn(minH, availableHeight)
             p.x = p.x.coerceIn(0, (width - p.width).coerceAtLeast(0))
-            p.y = p.y.coerceIn(0, (height - p.height).coerceAtLeast(0))
+            p.y = p.y.coerceIn(toolbarBottom, (height - p.height).coerceAtLeast(toolbarBottom))
+            p.scroll = p.scroll.coerceIn(0, maxScroll(p))
         }
         syncFilterBox()
         syncWindowWidgets()
@@ -381,7 +332,6 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
 
     private fun createToolbar() {
         toolbarButtons.clear()
-        clearWidgetsForToolbar()
         val allButton = net.minecraft.client.gui.components.Button.builder(Component.empty()) {
             val show = panes.any { !it.visible }
             panes.forEach { it.visible = show }
@@ -413,10 +363,6 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
         )
         layoutToolbar()
         syncToolbarLabels()
-    }
-
-    private fun clearWidgetsForToolbar() {
-        // Widgets are rebuilt by Screen.init; this method is intentionally empty to preserve filter/settings widgets.
     }
 
     private fun allVisibilityLabel(): Component {
@@ -457,66 +403,66 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
                 button.setWidth(minOf(widths[i], cell))
                 button.setPosition(4 + col * (cell + gap), 5 + row * 23)
             }
-            val barBottom = 5 + rows * 23
-            panes.forEach { if (it.y < barBottom) it.y = barBottom.coerceAtMost((height - it.height).coerceAtLeast(0)) }
+            toolbarBottom = 5 + rows * 23
         }
+        if (total <= width - 8) toolbarBottom = 28
+        clampAllPanes()
     }
 
     private fun resetLayout() {
         panes.sortBy { defaultPaneOrder.indexOf(it.kind) }
         panes.forEach { it.visible = true; it.scroll = 0 }
         layoutPanes()
-        refreshPreparedRows()
+        rebuildRows()
         saveWindowLayout()
         syncToolbarLabels()
     }
 
+    private fun listTop(pane: Pane): Int =
+        pane.y + 16 + (if (pane.kind == PaneKind.INDIVIDUAL) 21 else 0) + font.lineHeight + 10
+
+    private fun rowHeight(pane: Pane): Int =
+        if (pane.kind == PaneKind.SETTINGS) maxOf(20, font.lineHeight + 3) else font.lineHeight + 3
+
+    private fun visibleRows(pane: Pane): Int =
+        ((pane.y + pane.height - listTop(pane) - 6 - if (pane.kind == PaneKind.SETTINGS) 0 else font.lineHeight) /
+            rowHeight(pane)).coerceAtLeast(0)
+
+    private fun maxScroll(pane: Pane): Int = (pane.rows.size - visibleRows(pane)).coerceAtLeast(0)
+
     private fun syncFilterBox() {
         val box = filterBox ?: return
-        val paneIndex = panes.indexOfFirst { it.kind == PaneKind.INDIVIDUAL }
-        if (paneIndex < 0) return
-        val pane = panes[paneIndex]
+        val pane = panes.firstOrNull { it.kind == PaneKind.INDIVIDUAL } ?: return
         box.x = pane.x + 6
-        box.y = pane.y + 21
-        box.setWidth((pane.width - 12).coerceAtLeast(60))
-        box.visible = pane.visible && !isObscured(paneIndex, box.x, box.y, box.width, box.height)
+        box.y = pane.y + 18
+        box.setWidth((pane.width - 12).coerceAtLeast(1))
+        setWidgetVisible(box, pane.visible && pane.height >= 38)
     }
-
-    private fun isObscured(paneIndex: Int, x: Int, y: Int, w: Int, h: Int): Boolean =
-        panes.indices.any { i ->
-            if (i <= paneIndex || !panes[i].visible) false
-            else {
-                val above = panes[i]
-                x < above.x + above.width && x + w > above.x && y < above.y + above.height && y + h > above.y
-            }
-        }
 
     private fun syncWindowWidgets() {
         syncFilterBox()
-        val settingsIndex = panes.indexOfFirst { it.kind == PaneKind.SETTINGS }
-        if (settingsIndex < 0) return
-        val settings = panes[settingsIndex]
-        val listTop = settings.y + 16 + 4 + font.lineHeight + 6
-        val rowHeight = (font.lineHeight + 3).coerceAtLeast(22)
-        val visibleRows = ((settings.y + settings.height - listTop - 6) / rowHeight).coerceAtLeast(0)
-        val fieldX = settings.x + settings.width - 92
-        val fieldWidth = (settings.width - 100).coerceIn(52, 86)
+        val settings = panes.firstOrNull { it.kind == PaneKind.SETTINGS } ?: return
+        val fieldWidth = (settings.width / 3).coerceIn(28, 84)
+        val fieldX = settings.x + settings.width - fieldWidth - 8
         settingsBoxes.forEachIndexed { index, box ->
             val row = index - settings.scroll
-            val rowVisible = row in 0 until visibleRows
             box.x = fieldX
-            box.y = if (rowVisible) listTop + row * rowHeight + (rowHeight - 18) / 2 else settings.y + settings.height + 10
+            box.y = listTop(settings) + row * rowHeight(settings)
             box.setWidth(fieldWidth)
-            box.visible = settings.visible && rowVisible && !isObscured(settingsIndex, box.x, box.y, box.width, box.height)
+            setWidgetVisible(box, settings.visible && row in 0 until visibleRows(settings))
         }
-        val normalizeIndex = 4 - settings.scroll
-        val normalizeVisible = normalizeIndex in 0 until visibleRows
-        normalizeBox?.x = fieldX
-        normalizeBox?.y = if (normalizeVisible) listTop + normalizeIndex * rowHeight + (rowHeight - 18) / 2 else settings.y + settings.height + 10
-        normalizeBox?.width = fieldWidth
-        normalizeBox?.visible = settings.visible && normalizeVisible && !isObscured(settingsIndex,
-            normalizeBox?.x ?: fieldX, normalizeBox?.y ?: listTop, normalizeBox?.width ?: fieldWidth, 18)
+        settingsToggles.forEachIndexed { index, box ->
+            val row = index + settingsBoxes.size - settings.scroll
+            box.x = fieldX
+            box.y = listTop(settings) + row * rowHeight(settings)
+            setWidgetVisible(box, settings.visible && row in 0 until visibleRows(settings))
+        }
+        val focused = focused
+        if (focused is AbstractWidget && !widgetVisible(focused)) clearFocus()
     }
+
+    private fun paneAt(x: Int, y: Int): Pane? =
+        panes.lastOrNull { it.visible && x in it.x until it.x + it.width && y in it.y until it.y + it.height }
 
     private fun windowLayoutFile(): Path =
         Minecraft.getInstance().gameDirectory.toPath().resolve("config").resolve("observable-windows.properties")
@@ -534,7 +480,7 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
             panes.addAll(reordered)
             panes.forEach { pane ->
                 val prefix = pane.kind.name.lowercase(Locale.ROOT)
-                fun fraction(name: String, fallback: Double) = properties.getProperty("$prefix.$name")?.toDoubleOrNull() ?: fallback
+                fun fraction(name: String, fallback: Double) = properties.getProperty("$prefix.$name")?.toDoubleOrNull()?.takeIf(Double::isFinite) ?: fallback
                 pane.width = (fraction("w", pane.width.toDouble() / width.coerceAtLeast(1)) * width).roundToInt().coerceIn(150, width.coerceAtLeast(150))
                 pane.height = (fraction("h", pane.height.toDouble() / height.coerceAtLeast(1)) * height).roundToInt()
                 pane.visible = properties.getProperty("$prefix.visible")?.toBooleanStrictOrNull() ?: true
@@ -561,7 +507,7 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
                 properties.setProperty("$prefix.h", (pane.height.toDouble() / height.coerceAtLeast(1)).toString())
                 properties.setProperty("$prefix.visible", pane.visible.toString())
             }
-            Files.newOutputStream(file).use { properties.store(it, "Observable result window layout") }
+            ClientSettings.writeProperties(file, properties)
         } catch (_: Exception) {
             // Keep the UI responsive when the game config directory is read-only.
         }
@@ -575,26 +521,24 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
 
     override fun isPauseScreen() = false
 
-    override fun extractBackground(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
-        // Classic Observable keeps the game world visible behind its result windows.
-    }
-
-    override fun extractRenderState(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, partialTick: Float) {
-        if (Observable.RESULTS !== preparedReport || ClientSettings.minRate != preparedMinRate || ClientSettings.normalized != preparedNormalized) {
-            ResultWindowReportState.bind(Observable.RESULTS)
-            refreshPreparedRows()
-        } else if (filterText != previousFilter) {
-            rebuildRows()
-            previousFilter = filterText
+    override fun drawWindows(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+        val top = paneAt(mouseX, mouseY)
+        for (pane in panes) {
+            if (!pane.visible) continue
+            val x = if (pane === top) mouseX else Int.MIN_VALUE
+            val y = if (pane === top) mouseY else Int.MIN_VALUE
+            drawPane(graphics, pane, x, y)
+            if (pane.kind == PaneKind.INDIVIDUAL) filterBox?.let { drawWidget(it, graphics, x, y) }
+            if (pane.kind == PaneKind.SETTINGS) {
+                settingsBoxes.forEach { drawWidget(it, graphics, x, y) }
+                settingsToggles.forEach { drawWidget(it, graphics, x, y) }
+            }
         }
-        syncWindowWidgets()
-        panes.forEach { if (it.visible) drawPane(graphics, it, mouseX, mouseY) }
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick)
     }
 
     private fun drawPane(graphics: GuiGraphicsExtractor, pane: Pane, mouseX: Int, mouseY: Int) {
         val titleHeight = 16
-        graphics.fill(pane.x, pane.y, pane.x + pane.width, pane.y + pane.height, 0xB9101118.toInt())
+        graphics.fill(pane.x, pane.y, pane.x + pane.width, pane.y + pane.height, 0xF5101118.toInt())
         graphics.fill(pane.x, pane.y, pane.x + pane.width, pane.y + titleHeight, 0xFF51547D.toInt())
         graphics.fill(pane.x, pane.y, pane.x + 1, pane.y + pane.height, 0x884C4F72.toInt())
         graphics.fill(pane.x + pane.width - 1, pane.y, pane.x + pane.width, pane.y + pane.height, 0x884C4F72.toInt())
@@ -610,18 +554,25 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
             PaneKind.CHUNKS -> Component.translatable("screen.observable.window_chunk_sum_header").string
             else -> Component.translatable("screen.observable.window_entry").string
         }
-        val valueTitle = Component.translatable("screen.observable.window_value").string
-        val leftTitleWidth = (pane.width - font.width(valueTitle) - 20).coerceAtLeast(12)
+        val valueHeading = Component.translatable(when {
+            pane.kind == PaneKind.SETTINGS -> "screen.observable.window_value"
+            pane.kind == PaneKind.CHUNKS || preparedNormalized -> "text.observable.per_tick"
+            else -> "text.observable.per_call"
+        }).string
+        val valueTitle = font.plainSubstrByWidth(valueHeading, (pane.width / 2 - 8).coerceAtLeast(0))
+        val leftTitleWidth = (pane.width - font.width(valueTitle) - 20).coerceAtLeast(0)
         graphics.text(font, font.plainSubstrByWidth(leftTitle, leftTitleWidth), pane.x + 6, headY, 0xFFBFC4D2.toInt(), false)
-        graphics.text(font, font.plainSubstrByWidth(valueTitle, (pane.width - 12).coerceAtLeast(0)), pane.x + pane.width - font.width(valueTitle) - 6, headY, 0xFFBFC4D2.toInt(), false)
+        graphics.text(font, valueTitle, pane.x + pane.width - font.width(valueTitle) - 6, headY, 0xFFBFC4D2.toInt(), false)
         graphics.fill(pane.x + 5, headY + font.lineHeight + 2, pane.x + pane.width - 5, headY + font.lineHeight + 3, 0x667B8197)
 
-        val listTop = headY + font.lineHeight + 6
+        val listTop = listTop(pane)
         val rows = pane.rows
-        val rowHeight = if (pane.kind == PaneKind.SETTINGS) (font.lineHeight + 3).coerceAtLeast(22) else font.lineHeight + 3
-        val visible = ((pane.y + pane.height - listTop - 6) / rowHeight).coerceAtLeast(0)
-        val maxScroll = (rows.size - visible).coerceAtLeast(0)
-        pane.scroll = pane.scroll.coerceIn(0, maxScroll)
+        val rowHeight = rowHeight(pane)
+        val visible = visibleRows(pane)
+        if (visible == 0) return
+        val maxScroll = maxScroll(pane)
+        val visitLabel = visitLabel()
+        val visitWidthValue = font.width(visitLabel) + 10
         graphics.enableScissor(pane.x + 3, listTop, pane.x + pane.width - 3, pane.y + pane.height - 4)
         val rowEnd = (pane.scroll + visible).coerceAtMost(rows.size)
         for (rowIndex in pane.scroll until rowEnd) {
@@ -632,16 +583,15 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
             val marker = when (row.kind) {
                 RowKind.DIMENSION -> if (row.key in expandedDimensions) "▾ " else "▸ "
                 RowKind.CHUNK_DIMENSION -> if (row.key in expandedChunkDimensions) "▾ " else "▸ "
-                RowKind.ENTRY -> if (row.key in expandedEntries) "▾ " else "▸ "
+                RowKind.ENTRY -> if (row.result?.entry?.traces?.children.isNullOrEmpty()) "" else if (row.key in expandedEntries) "▾ " else "▸ "
                 RowKind.TRACE -> if (row.key in expandedTraces) "▾ " else if (row.trace?.children?.isNotEmpty() == true) "▸ " else "· "
                 else -> ""
             }
             val labelX = pane.x + 6 + indent
-            val visitLabel = Component.translatable("screen.observable.window_visit").string
-            val visitWidth = if (row.kind == RowKind.ENTRY || row.kind == RowKind.CHUNK) font.width(visitLabel) + 10 else 0
-            val settingsFieldWidth = if (pane.kind == PaneKind.SETTINGS) 94 else 0
+            val visitWidth = if (row.visitPosition != null) visitWidthValue else 0
+            val settingsFieldWidth = if (pane.kind == PaneKind.SETTINGS) (pane.width / 3).coerceIn(28, 84) else 0
             val maxValueWidth = (pane.width - visitWidth - settingsFieldWidth - 20).coerceAtLeast(0)
-            val displayValue = font.plainSubstrByWidth(row.value, maxValueWidth)
+            val displayValue = font.plainSubstrByWidth(row.displayValue(), maxValueWidth)
             val valueWidth = font.width(displayValue)
             val maxLabelWidth = (pane.width - valueWidth - visitWidth - settingsFieldWidth - 26 - indent).coerceAtLeast(16)
             val label = font.plainSubstrByWidth(marker + row.label, maxLabelWidth)
@@ -656,7 +606,7 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
             }
             val textY = y + if (pane.kind == PaneKind.SETTINGS) (rowHeight - font.lineHeight) / 2 else 0
             graphics.text(font, label, labelX, textY, color, false)
-            if (row.value.isNotEmpty()) {
+            if (displayValue.isNotEmpty()) {
                 val valueX = pane.x + pane.width - valueWidth - visitWidth - 10
                 graphics.text(font, displayValue, valueX, y, 0xFFDFE6FF.toInt(), false)
             }
@@ -673,16 +623,11 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
     }
 
     override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
-        // Let actual Minecraft widgets (filter and inline Settings fields) receive input first.
-        if (super.mouseClicked(event, doubleClick)) return true
-        if (event.button() != primaryMouseButton) return false
-        clearFocus()
-
         val mouseX = event.x().toInt()
         val mouseY = event.y().toInt()
-        val pane = panes.lastOrNull {
-            it.visible && mouseX >= it.x && mouseX < it.x + it.width && mouseY >= it.y && mouseY < it.y + it.height
-        } ?: return false
+        val pane = paneAt(mouseX, mouseY) ?: return super.mouseClicked(event, doubleClick)
+        if (!isPrimary(event)) return false
+        clearFocus()
         if (panes.lastOrNull() !== pane) {
             panes.remove(pane)
             panes.add(pane)
@@ -705,79 +650,90 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
             return true
         }
 
-        val row = rowAt(pane, mouseY) ?: return false
+        val widgets = when (pane.kind) {
+            PaneKind.INDIVIDUAL -> listOfNotNull(filterBox)
+            PaneKind.SETTINGS -> settingsBoxes + settingsToggles
+            else -> emptyList()
+        }
+        val widget = widgets.firstOrNull { widgetVisible(it) && it.mouseClicked(event, doubleClick) }
+        if (widget != null) {
+            setFocused(widget)
+            setDragging(true)
+            return true
+        }
+        val row = rowAt(pane, mouseY) ?: return true
+        if (row.visitPosition != null && mouseX >= pane.x + pane.width - font.width(visitLabel()) - 15) {
+            requestTeleport(row)
+            return true
+        }
         when (row.kind) {
             RowKind.DIMENSION -> if (!expandedDimensions.add(row.key)) expandedDimensions.remove(row.key)
             RowKind.CHUNK_DIMENSION -> if (!expandedChunkDimensions.add(row.key)) expandedChunkDimensions.remove(row.key)
-            RowKind.ENTRY -> {
-                val visitLeft = pane.x + pane.width - font.width(Component.translatable("screen.observable.window_visit").string) - 15
-                if (mouseX >= visitLeft && mouseX < pane.x + pane.width - 4) requestTeleport(row)
-                else if (!expandedEntries.add(row.key)) expandedEntries.remove(row.key)
+            RowKind.ENTRY -> if (!row.result?.entry?.traces?.children.isNullOrEmpty()) {
+                if (!expandedEntries.add(row.key)) expandedEntries.remove(row.key)
             }
             RowKind.TRACE -> if (row.trace?.children?.isNotEmpty() == true && !expandedTraces.add(row.key)) expandedTraces.remove(row.key)
-            RowKind.CHUNK -> {
-                val visitLeft = pane.x + pane.width - font.width(Component.translatable("screen.observable.window_visit").string) - 15
-                if (mouseX < visitLeft) return false
-                requestTeleport(row)
-            }
             else -> return false
         }
         rebuildRows()
         syncWindowWidgets()
-        saveReportExpansion()
         return true
     }
 
     private fun rowAt(pane: Pane, mouseY: Int): Row? {
-        val filterHeight = if (pane.kind == PaneKind.INDIVIDUAL) 21 else 0
-        val headY = pane.y + 16 + filterHeight + 4
-        val listTop = headY + font.lineHeight + 6
-        val rowHeight = if (pane.kind == PaneKind.SETTINGS) (font.lineHeight + 3).coerceAtLeast(22) else font.lineHeight + 3
-        val index = (mouseY - listTop) / rowHeight + pane.scroll
-        val bottom = pane.y + pane.height - 5
-        return pane.rows.getOrNull(index.coerceAtLeast(0))?.takeIf { mouseY >= listTop && mouseY < bottom }
+        val relative = mouseY - listTop(pane)
+        if (relative < 0) return null
+        val row = relative / rowHeight(pane)
+        return if (row < visibleRows(pane)) pane.rows.getOrNull(pane.scroll + row) else null
     }
+
+    private fun visitLabel(): String = Component.translatable("screen.observable.window_visit").string
 
     private fun requestTeleport(row: Row) {
+        val client = Minecraft.getInstance()
         val dimension = row.dimension
         val position = row.visitPosition
-        if (dimension == null || position == null) {
-            feedback("text.observable.teleport_unavailable")
+        val command = if (dimension != null && position != null) TeleportCommand.build(dimension, row.visitEntityId, position) else null
+        val connection = client.connection
+        if (command == null || connection == null || client.player == null) {
+            client.gui.hud.chat.addClientSystemMessage(Component.translatable("text.observable.teleport_unavailable"))
             return
         }
-        val sent = Observable.CHANNEL.sendToServer(
-            C2SPacket.RequestTeleport(dimension, row.visitEntityId != null, row.visitEntityId ?: 0,
-                position.x, position.y, position.z)
-        )
-        feedback(if (sent) "text.observable.teleport_requested" else "text.observable.teleport_not_connected")
-    }
-
-    private fun feedback(key: String) {
-        Minecraft.getInstance().gui.hud.getChat().addClientSystemMessage(Component.translatable(key))
-    }
-
-    private fun saveReportExpansion() {
-        ResultWindowReportState.save(expandedEntries, expandedTraces)
+        val level = client.level
+        if (level != null && level.dimension().identifier() == dimension && row.visitEntityId != null) {
+            val entity = level.getEntity(row.visitEntityId)
+            if (entity != null && ReportObjects.entity(level, entity)?.entry !== row.result?.entry) {
+                client.gui.hud.chat.addClientSystemMessage(Component.translatable("text.observable.teleport_stale"))
+                return
+            }
+        }
+        // Expose the command feedback in normal chat. The server applies its usual permission checks.
+        client.gui.hud.chat.addClientSystemMessage(Component.translatable("text.observable.teleport_command_sent"))
+        connection.sendCommand(command)
+        ClientSettings.save()
+        saveWindowLayout()
+        client.gui.setScreen(null)
     }
 
     override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
-        if (event.button() != primaryMouseButton) return super.mouseDragged(event, dragX, dragY)
+        if (!isPrimary(event)) return super.mouseDragged(event, dragX, dragY)
         val moving = dragging
         if (moving != null) {
             moving.x = (event.x().toInt() - dragOffsetX).coerceIn(0, (width - moving.width).coerceAtLeast(0))
-            moving.y = (event.y().toInt() - dragOffsetY).coerceIn(0, (height - 16).coerceAtLeast(0))
+            moving.y = (event.y().toInt() - dragOffsetY).coerceIn(toolbarBottom, (height - moving.height).coerceAtLeast(toolbarBottom))
             syncWindowWidgets()
             return true
         }
         val sizing = resizing ?: return super.mouseDragged(event, dragX, dragY)
         sizing.width = (event.x().toInt() - sizing.x + dragOffsetX).coerceIn(minOf(150, width), (width - sizing.x).coerceAtLeast(minOf(150, width)))
-        sizing.height = (event.y().toInt() - sizing.y + dragOffsetY).coerceIn(minOf(96, height), (height - sizing.y).coerceAtLeast(minOf(96, height)))
+        sizing.height = (event.y().toInt() - sizing.y + dragOffsetY).coerceIn(minOf(72, (height - sizing.y).coerceAtLeast(1)), (height - sizing.y).coerceAtLeast(1))
+        sizing.scroll = sizing.scroll.coerceIn(0, maxScroll(sizing))
         syncWindowWidgets()
         return true
     }
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
-        if (event.button() == primaryMouseButton && (dragging != null || resizing != null)) {
+        if (isPrimary(event) && (dragging != null || resizing != null)) {
             dragging = null
             resizing = null
             setDragging(false)
@@ -789,42 +745,22 @@ class ResultsWindowsScreen(private val parent: Screen? = null) :
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, horizontalAmount: Double, verticalAmount: Double): Boolean {
-        val pane = panes.lastOrNull {
-            it.visible && mouseX >= it.x && mouseX < it.x + it.width && mouseY >= it.y && mouseY < it.y + it.height
-        } ?: return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)
-        val filterHeight = if (pane.kind == PaneKind.INDIVIDUAL) 21 else 0
-        val listTop = pane.y + 16 + filterHeight + 4 + font.lineHeight + 6
-        val rowHeight = if (pane.kind == PaneKind.SETTINGS) (font.lineHeight + 3).coerceAtLeast(22) else font.lineHeight + 3
-        val visible = ((pane.y + pane.height - listTop - 6) / rowHeight).coerceAtLeast(1)
-        pane.scroll = (pane.scroll - verticalAmount.roundToInt() * 3).coerceIn(0, (pane.rows.size - visible).coerceAtLeast(0))
+        val pane = paneAt(mouseX.toInt(), mouseY.toInt()) ?: return super.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount)
+        if (scrollPane !== pane) {
+            scrollPane = pane
+            scrollRemainder = 0.0
+        }
+        scrollRemainder += verticalAmount * 3
+        val steps = scrollRemainder.toInt()
+        scrollRemainder -= steps
+        pane.scroll = (pane.scroll - steps).coerceIn(0, maxScroll(pane))
         syncWindowWidgets()
         return true
     }
 
     override fun onClose() {
         saveWindowLayout()
-        saveReportExpansion()
+        ClientSettings.save()
         Minecraft.getInstance().gui.setScreen(parent)
-    }
-}
-
-private object ResultWindowReportState {
-    private var report: ProfilingData? = null
-    val expandedEntries = linkedSetOf<String>()
-    val expandedTraces = linkedSetOf<String>()
-
-    fun bind(current: ProfilingData?) {
-        if (report !== current) {
-            report = current
-            expandedEntries.clear()
-            expandedTraces.clear()
-        }
-    }
-
-    fun save(entries: Set<String>, traces: Set<String>) {
-        expandedEntries.clear()
-        expandedEntries.addAll(entries)
-        expandedTraces.clear()
-        expandedTraces.addAll(traces)
     }
 }
