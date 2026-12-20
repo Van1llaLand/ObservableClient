@@ -33,12 +33,12 @@ class Observable : ClientModInitializer {
     private var lastLevel: ClientLevel? = null
 
     override fun onInitializeClient() {
+        val category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath("observable", "keybinds"))
         val profileKey = KeyMappingHelper.registerKeyMapping(
-            KeyMapping(
-                "key.observable.profile",
-                InputConstants.UNKNOWN.value,
-                KeyMapping.Category.register(Identifier.fromNamespaceAndPath("observable", "keybinds"))
-            )
+            KeyMapping("key.observable.profile", InputConstants.UNKNOWN.value, category)
+        )
+        val resultsKey = KeyMappingHelper.registerKeyMapping(
+            KeyMapping("key.observable.results", InputConstants.KEY_O, category)
         )
         CHANNEL.register(::receive)
 
@@ -48,6 +48,10 @@ class Observable : ClientModInitializer {
                 Overlay.load(lastLevel)
             }
             if (profileKey.consumeClick() && client.player != null) client.gui.setScreen(screen)
+            if (resultsKey.consumeClick() && client.player != null) {
+                val current = client.gui.screen()
+                client.gui.setScreen(ru.moonlightproject.dev.client.ResultsWindowsScreen(current))
+            }
         }
         ClientPlayConnectionEvents.DISCONNECT.register { _, _ ->
             CHANNEL.reset()

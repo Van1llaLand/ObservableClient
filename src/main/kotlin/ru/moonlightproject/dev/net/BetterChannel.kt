@@ -43,9 +43,14 @@ object BetterChannel {
 
     fun reset() = wire.reset()
 
-    fun sendToServer(packet: Any) {
-        if (ClientPlayNetworking.canSend(serverbound)) {
+    fun sendToServer(packet: Any): Boolean {
+        if (!ClientPlayNetworking.canSend(serverbound)) return false
+        return try {
             ClientPlayNetworking.send(Payload(serverbound, Wire.request(packet)))
+            true
+        } catch (error: RuntimeException) {
+            logger.warn("Could not send Observable request", error)
+            false
         }
     }
 }

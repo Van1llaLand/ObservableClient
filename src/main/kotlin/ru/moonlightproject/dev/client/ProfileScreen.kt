@@ -33,16 +33,13 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
         val statusMsg
             get() =
                 when (this) {
-                    is NewProfile -> "Duration (scroll): $duration seconds"
-                    is TPSProfilerRunning ->
-                        "Running for another %.1f seconds"
-                            .format(
-                                ((endTime - System.currentTimeMillis()).toDouble() / 1e3).coerceAtLeast(
-                                    0.0
-                                )
-                            )
-
-                    is TPSProfilerCompleted -> "Profiling finished, please wait..."
+                    is NewProfile -> Component.translatable("text.observable.status.new", duration).string
+                    is TPSProfilerRunning -> Component.translatable(
+                        "text.observable.status.running",
+                        "%.1f".format(java.util.Locale.ROOT,
+                            ((endTime - System.currentTimeMillis()).toDouble() / 1e3).coerceAtLeast(0.0))
+                    ).string
+                    is TPSProfilerCompleted -> Component.translatable("text.observable.status.finished").string
                     is ObservableStatus -> Component.translatable(text).string
                     is Custom -> text
                 }
@@ -50,6 +47,7 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
 
     var action: Action = Action.UNAVAILABLE
     var startBtn: Button? = null
+    private var resultsBtn: Button? = null
     private var statusText: StringWidget? = null
     var sample = false
 
@@ -94,7 +92,7 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
                 startBtn.height,
                 Component.translatable("screen.observable.client_settings")
             ) {
-                Minecraft.getInstance().gui.setScreen(ClientSettingsGui())
+                Minecraft.getInstance().gui.setScreen(ClientSettingsGui(this))
             }
 
         val samplerBtn =
@@ -131,10 +129,22 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
                 }
             )
 
+        val resultsBtn = button(
+            startBtn.x,
+            overlayBtn.y + overlayBtn.height + 4,
+            samplerBtn.width,
+            20,
+            Component.translatable("screen.observable.open_results")
+        ) {
+            Minecraft.getInstance().gui.setScreen(ResultsWindowsScreen(this))
+        }
+        resultsBtn.active = Observable.RESULTS != null
+        this.resultsBtn = resultsBtn
+
         val learnBtn =
             button(
                 startBtn.x,
-                overlayBtn.y + overlayBtn.height + 8,
+                resultsBtn.y + resultsBtn.height + 4,
                 smallWidth,
                 20,
                 Component.translatable("text.observable.docs")
@@ -163,7 +173,14 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
             }
 
         statusText = addRenderableWidget(
-            StringWidget(0, startBtn.y - font.lineHeight - 4, width, font.lineHeight, Component.empty(), font)
+            StringWidget(
+                startBtn.x,
+                startBtn.y - font.lineHeight - 4,
+                (settingsBtn.x + settingsBtn.width - startBtn.x).coerceAtLeast(1),
+                font.lineHeight,
+                Component.empty(),
+                font
+            )
         )
         updateStatusText()
         this.startBtn = startBtn
@@ -178,6 +195,7 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
 
     private fun updateStatusText() {
         statusText?.message = Component.literal(action.statusMsg)
+        resultsBtn?.active = Observable.RESULTS != null
     }
 
     override fun mouseScrolled(d: Double, e: Double, f: Double, g: Double): Boolean {

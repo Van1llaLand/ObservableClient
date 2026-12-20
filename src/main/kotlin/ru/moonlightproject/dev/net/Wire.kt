@@ -22,6 +22,8 @@ internal class Wire {
                 is C2SPacket.InitTPSProfile -> "InitTPSProfile" to
                     ProtoBuf.encodeToByteArray(C2SPacket.InitTPSProfile.serializer(), packet)
                 C2SPacket.RequestAvailability -> "RequestAvailability" to byteArrayOf()
+                is C2SPacket.RequestTeleport -> "RequestTeleport" to
+                    ProtoBuf.encodeToByteArray(C2SPacket.RequestTeleport.serializer(), packet)
                 else -> error("Unsupported Observable request")
             }
             val compressed = ByteArrayOutputStream()

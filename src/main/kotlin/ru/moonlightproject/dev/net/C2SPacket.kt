@@ -9,4 +9,14 @@ class C2SPacket {
     @Serializable data class InitTPSProfile(val duration: Int, val sample: Boolean)
 
     @Serializable object RequestAvailability
+
+    @Serializable
+    data class RequestTeleport(
+        val dimension: String,
+        val isEntity: Boolean,
+        val entityId: Int,
+        val x: Int,
+        val y: Int,
+        val z: Int
+    )
 }
