@@ -20,7 +20,6 @@ internal class ReportIndex(val data: ProfilingData) {
         val rows: List<Row> = rows.sortedByDescending { it.totalNanos }
         val byMean: List<Row> by lazy(LazyThreadSafetyMode.NONE) { this.rows.sortedByDescending { it.entry.rate } }
         private val entities = Int2ObjectOpenHashMap<Row>()
-        val hasEntities: Boolean get() = !entities.isEmpty()
         private val blocks = Long2ObjectOpenHashMap<Row>()
         private val otherBlockTypes = Long2ObjectOpenHashMap<MutableList<Row>>()
         private val ambiguousEntities = HashSet<Int>()
@@ -40,6 +39,13 @@ internal class ReportIndex(val data: ProfilingData) {
                 }
             }
             ambiguousEntities.forEach(entities::remove)
+        }
+
+        val entitiesByTotal: List<Row> by lazy(LazyThreadSafetyMode.NONE) {
+            this.rows.filter { it.entry.entityId?.let(entities::get) === it }
+        }
+        val entitiesByMean: List<Row> by lazy(LazyThreadSafetyMode.NONE) {
+            entitiesByTotal.sortedByDescending { it.entry.rate }
         }
 
         fun entity(id: Int, type: String): Row? = entities[id]?.takeIf { it.entry.type == type }

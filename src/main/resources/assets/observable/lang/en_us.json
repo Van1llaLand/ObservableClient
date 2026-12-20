@@ -27,11 +27,12 @@
   "text.observable.suggest_action": "Consider using Observable",
   "text.observable.announce": "This pack contains Observable for finding lag sources. See %s to learn how to use it.",
   "screen.observable.client_settings": "Settings",
-  "text.observable.maxBlockDist": "Block label max distance (m):",
-  "text.observable.maxEntityDist": "Entity label max distance (m):",
-  "text.observable.minRate": "Minimum rate (ns/t):",
+  "text.observable.maxBlockDist": "Block label distance (m, 0 = game render distance)",
+  "text.observable.maxBlockChunks": "Max block chunks (0 = unlimited)",
+  "text.observable.maxEntityDist": "Entity label distance (m, 0 = unlimited)",
+  "text.observable.minRate": "Minimum time (ns)",
   "text.observable.normalize": "Normalize per tick:",
-  "text.observable.maxEntityCount": "Max entity count:",
+  "text.observable.maxEntityCount": "Max entity labels (0 = unlimited)",
   "text.observable.cmd": "Observable is a server-side entity profiler that can help you figure out what's lagging your server. To learn more, go to %s.",
   "screen.observable.open_results": "Results windows",
   "screen.observable.window_entities": "Entities",
@@ -67,8 +68,6 @@
   "screen.observable.window_short_aggregated": "Summary",
   "screen.observable.window_short_settings": "Settings",
   "screen.observable.window_chunk_sum": "Σ entries",
-  "text.observable.teleport_requested": "Observable: teleport request sent; waiting for server.",
-  "text.observable.teleport_not_connected": "Observable: server does not advertise the teleport channel.",
   "text.observable.teleport_unavailable": "Observable: this row has no valid teleport target.",
   "screen.observable.window_chunk_sum_header": "Chunk rate (sum of entries)",
   "text.observable.auto_open_results": "Automatically open profiling results",
@@ -80,6 +79,5 @@
   "text.observable.jade_mean": "Observable · Mean per call: %s",
   "text.observable.jade_tick": "Time per server tick: %s",
   "text.observable.jade_calls_age": "Calls: %s · Profile ended %s s ago",
-  "text.observable.teleport_stale": "This entity is no longer available at the profiled location.",
-  "text.observable.teleport_command_sent": "Teleport command sent. The server will report any errors."
+  "text.observable.teleport_stale": "This entity is no longer available at the profiled location."
 }

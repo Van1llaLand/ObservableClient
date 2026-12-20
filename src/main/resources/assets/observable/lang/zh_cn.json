@@ -27,11 +27,12 @@
   "text.observable.suggest_action": "尝试使用 Observable",
   "text.observable.announce": "这个整合包包含 Observable 用于找到卡顿来源。查看 %s 来学习如何使用。",
   "screen.observable.client_settings": "设置",
-  "text.observable.maxBlockDist": "方块标签最大距离（米）：",
-  "text.observable.maxEntityDist": "实体标签最大距离（米）：",
-  "text.observable.minRate": "最小显示耗时（纳秒/刻）：",
+  "text.observable.maxBlockDist": "方块标签距离（米，0 为游戏渲染距离）",
+  "text.observable.maxBlockChunks": "方块区块上限（0 为不限）",
+  "text.observable.maxEntityDist": "实体标签距离（米，0 为不限）",
+  "text.observable.minRate": "最小耗时（纳秒）",
   "text.observable.normalize": "按每刻归一化：",
-  "text.observable.maxEntityCount": "实体最大数量：",
+  "text.observable.maxEntityCount": "实体标签上限（0 为不限）",
   "text.observable.cmd": "Observable 是一个服务端实体性能分析器，帮助你查找什么导致你的服务器卡顿。去 %s 了解更多。",
   "screen.observable.open_results": "结果窗口",
   "screen.observable.window_entities": "实体",
@@ -67,8 +68,6 @@
   "screen.observable.window_short_aggregated": "汇总",
   "screen.observable.window_short_settings": "设置",
   "screen.observable.window_chunk_sum": "对象合计",
-  "text.observable.teleport_requested": "Observable：传送请求已发送，等待服务器响应。",
-  "text.observable.teleport_not_connected": "Observable：服务器未声明传送通道。",
   "text.observable.teleport_unavailable": "Observable：此行没有有效的传送目标。",
   "screen.observable.window_chunk_sum_header": "区块内条目速率合计",
   "text.observable.auto_open_results": "自动打开性能分析结果",
@@ -80,6 +79,5 @@
   "text.observable.jade_mean": "Observable · 平均单次耗时：%s",
   "text.observable.jade_tick": "每个服务器刻的耗时：%s",
   "text.observable.jade_calls_age": "调用次数：%s · 分析完成于 %s 秒前",
-  "text.observable.teleport_stale": "该实体在记录的位置已不可用。",
-  "text.observable.teleport_command_sent": "已发送传送指令。服务器将报告错误。"
+  "text.observable.teleport_stale": "该实体在记录的位置已不可用。"
 }

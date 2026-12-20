@@ -95,7 +95,7 @@ class ProfileScreen : Screen(Component.translatable("screen.observable.profile")
                 startBtn.height,
                 Component.translatable("screen.observable.client_settings")
             ) {
-                Minecraft.getInstance().gui.setScreen(ResultsWindowsScreen(this, settingsFirst = true))
+                Minecraft.getInstance().gui.setScreen(ClientSettingsScreen(this))
             }
 
         val samplerBtn =

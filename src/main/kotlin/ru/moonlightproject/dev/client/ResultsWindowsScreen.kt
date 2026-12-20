@@ -20,7 +20,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /** A transparent, draggable four-window results dashboard modeled on stock Observable. */
-class ResultsWindowsScreen(private val parent: Screen? = null, private var settingsFirst: Boolean = false) :
+class ResultsWindowsScreen(private val parent: Screen? = null) :
     ResultsScreenBase(Component.translatable("screen.observable.results")) {
 
     private enum class PaneKind { INDIVIDUAL, CHUNKS, AGGREGATED, SETTINGS }
@@ -105,36 +105,16 @@ class ResultsWindowsScreen(private val parent: Screen? = null, private var setti
             addWidget(box)
         }
         settingsBoxes.clear()
-        listOf(
-            ClientSettings::minRate,
-            ClientSettings::maxBlockDist,
-            ClientSettings::maxEntityDist,
-            ClientSettings::maxEntityCount
-        ).forEach { property ->
-            val field = EditBox(font, 0, 0, 80, 18, Component.empty())
-            field.value = property.get().toString()
-            val maximum = if (property.name == "minRate") 1_000_000 else 4096
-            field.setResponder { value -> value.toIntOrNull()?.takeIf { it in 0..maximum }?.let(property::set) }
-            settingsBoxes += addWidget(field)
+        ClientSettings.numberOptions.forEach { (property, maximum) ->
+            settingsBoxes += addWidget(ClientSettingsScreen.numberField(font, 0, 0, 80, property, maximum))
         }
         settingsToggles.clear()
-        settingsToggles += addWidget(BetterCheckbox(0, 0, 20, 18, Component.empty(), ClientSettings.normalized) {
-            ClientSettings.normalized = it
-        })
-        settingsToggles += addWidget(BetterCheckbox(0, 0, 20, 18, Component.empty(), ClientSettings.jade) {
-            ClientSettings.jade = it
-        })
+        ClientSettings.toggleOptions.forEach { (_, property) ->
+            settingsToggles += addWidget(BetterCheckbox(0, 0, 20, 18, Component.empty(), property.get(), property::set))
+        }
         layoutPanes()
         loadWindowLayout()
         createToolbar()
-        if (settingsFirst) {
-            val settings = pane(PaneKind.SETTINGS)
-            settings.visible = true
-            panes.remove(settings)
-            panes.add(settings)
-            settingsFirst = false
-            syncToolbarLabels()
-        }
         rebuildRows()
     }
 
@@ -244,8 +224,10 @@ class ResultsWindowsScreen(private val parent: Screen? = null, private var setti
             if (aggregateRows == null && report != null) aggregateRows = aggregates(report)
             aggregated.rows = aggregateRows.orEmpty().ifEmpty { listOf(emptyRow()) }
         }
-        pane(PaneKind.SETTINGS).rows = listOf("minRate", "maxBlockDist", "maxEntityDist", "maxEntityCount",
-            "normalize", "jade").map { Row(Component.translatable("text.observable.$it").string, kind = RowKind.SETTING) }
+        val settingsKeys = ClientSettings.numberOptions.map { it.first.name } + ClientSettings.toggleOptions.map { it.first }
+        pane(PaneKind.SETTINGS).rows = settingsKeys.map {
+            Row(Component.translatable("text.observable.$it").string, kind = RowKind.SETTING)
+        }
         panes.forEach { it.scroll = it.scroll.coerceIn(0, maxScroll(it)) }
         syncWindowWidgets()
     }
@@ -707,8 +689,6 @@ class ResultsWindowsScreen(private val parent: Screen? = null, private var setti
                 return
             }
         }
-        // Expose the command feedback in normal chat. The server applies its usual permission checks.
-        client.gui.hud.chat.addClientSystemMessage(Component.translatable("text.observable.teleport_command_sent"))
         connection.sendCommand(command)
         ClientSettings.save()
         saveWindowLayout()
