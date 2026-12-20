@@ -14,6 +14,7 @@
   "license": "MPL-2.0",
   "environment": "client",
   "entrypoints": {
+    "jade": ["ru.moonlightproject.dev.integration.ObservableJade"],
     "client": [
       "ru.moonlightproject.dev.Observable"
     ]
